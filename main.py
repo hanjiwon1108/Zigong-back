@@ -29,7 +29,7 @@ def get_transactions(user_id: int):
 @app.get("/api/user/{user_id}/analytics")
 def get_user_analytics(user_id: int):
     user_tx = [t for t in dummy_transactions if t.user_id == user_id]
-    return analyze_consumption_pattern(user_tx, user_id)
+    return analyze_consumption_pattern(user_tx, dummy_user)
 
 @app.get("/api/user/{user_id}/anomalies")
 def get_user_anomalies(user_id: int):
