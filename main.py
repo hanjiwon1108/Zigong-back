@@ -1,5 +1,9 @@
 import sqlite3
-from fastapi import FastAPI, HTTPException, Request
+import asyncio
+import random
+import json
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect, BackgroundTasks
+from pydantic import BaseModel
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from data.dummy_generator import dummy_user, generate_dummy_transactions
@@ -20,7 +24,7 @@ from data.db import (
 )
 from models.domain import (
     SignupRequest, LoginRequest, AuthResponse, UpdateUserRequest,
-    FinancialProductRequest,
+    FinancialProductRequest, Transaction,
 )
 from services.fss_api import get_saving_products, get_deposit_products, warm_cache
 from services.ai_analytics import analyze_consumption_pattern, detect_anomalies, train_anomaly_model
@@ -191,3 +195,98 @@ def remove_user_financial_product(user_id: int, product_id: int):
     if not delete_financial_product(product_id, user_id):
         raise HTTPException(status_code=404, detail="상품을 찾을 수 없습니다.")
     return {"ok": True}
+
+
+# ── 가짜 카드 결제 이벤트 WebSocket ───────────────────────────────
+
+_CARD_EVENTS = [
+    {"merchant": "스타벅스 강남점", "category": "카페", "amount": 6500},
+    {"merchant": "배달의민족", "category": "배달", "amount": 18900},
+    {"merchant": "올리브영 홍대점", "category": "쇼핑", "amount": 34200},
+    {"merchant": "GS25 역삼점", "category": "식비", "amount": 3800},
+    {"merchant": "넷플릭스", "category": "구독 서비스", "amount": 17000},
+    {"merchant": "CGV 강남", "category": "문화", "amount": 14000},
+    {"merchant": "카카오택시", "category": "교통", "amount": 8400},
+    {"merchant": "메가커피 서초점", "category": "카페", "amount": 2500},
+    {"merchant": "쿠팡로켓배송", "category": "쇼핑", "amount": 52000},
+    {"merchant": "맘스터치 신촌점", "category": "식비", "amount": 7900},
+    {"merchant": "이디야커피 잠실점", "category": "카페", "amount": 4100},
+    {"merchant": "지하철 교통카드", "category": "교통", "amount": 1400},
+    {"merchant": "다이소 강남점", "category": "쇼핑", "amount": 6000},
+    {"merchant": "현대약국", "category": "의료", "amount": 12500},
+    {"merchant": "왓챠", "category": "구독 서비스", "amount": 7900},
+]
+
+_card_clients: list[WebSocket] = []
+
+
+@app.websocket("/ws/card-events")
+async def card_event_stream(ws: WebSocket):
+    await ws.accept()
+    _card_clients.append(ws)
+    try:
+        from datetime import datetime
+        while True:
+            await asyncio.sleep(random.uniform(4, 12))
+            event = random.choice(_CARD_EVENTS)
+            now = datetime.now()
+            payload = {
+                **event,
+                "date": now.strftime("%Y-%m-%d"),
+                "time": now.strftime("%H:%M"),
+            }
+            await ws.send_text(json.dumps(payload, ensure_ascii=False))
+    except WebSocketDisconnect:
+        _card_clients.remove(ws)
+
+
+class CardEventInput(BaseModel):
+    user_id: int
+    merchant: str
+    category: str
+    amount: int
+
+
+@app.post("/api/card-events/inject")
+async def inject_card_event(body: CardEventInput, background_tasks: BackgroundTasks):
+    from datetime import datetime
+    now = datetime.now()
+
+    user = get_user_by_id(body.user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+
+    insert_transactions([Transaction(
+        id=0,
+        user_id=body.user_id,
+        date=now.strftime("%Y-%m-%d"),
+        time=now.strftime("%H:%M"),
+        category=body.category,
+        amount=body.amount,
+        description=body.merchant,
+    )])
+
+    def retrain():
+        from services.ai_analytics import _run_detect_anomalies, _save_anomaly_cache
+        updated_tx = get_transactions_for_user(body.user_id)
+        train_anomaly_model(updated_tx)
+        _save_anomaly_cache(_run_detect_anomalies(updated_tx), body.user_id)
+    background_tasks.add_task(retrain)
+
+    payload = {
+        "merchant": body.merchant,
+        "category": body.category,
+        "amount": body.amount,
+        "date": now.strftime("%Y-%m-%d"),
+        "time": now.strftime("%H:%M"),
+    }
+    text = json.dumps(payload, ensure_ascii=False)
+    dead = []
+    for ws in _card_clients:
+        try:
+            await ws.send_text(text)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        _card_clients.remove(ws)
+    return {"ok": True, "sent_to": len(_card_clients)}
