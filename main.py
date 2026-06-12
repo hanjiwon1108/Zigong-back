@@ -1,3 +1,4 @@
+import sqlite3
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -5,11 +6,15 @@ from data.dummy_generator import dummy_user, generate_dummy_transactions
 from data.db import (
     init_db,
     create_user,
+    verify_user,
+    create_session,
     get_user_by_id,
     get_transactions_for_user,
     insert_transactions,
+    get_user_by_email,
     get_transaction_count,
 )
+from models.domain import SignupRequest, LoginRequest, AuthResponse
 from services.ai_analytics import analyze_consumption_pattern, detect_anomalies, train_anomaly_model
 
 app = FastAPI(title="자공 API Backend")
@@ -45,6 +50,47 @@ def handle_unexpected_error(request: Request, exc: Exception):
 @app.get("/")
 def read_root():
     return {"message": "자공 AI API 서버 구동 중"}
+
+@app.post("/api/auth/signup", response_model=AuthResponse)
+def signup(payload: SignupRequest):
+    if not payload.email.strip():
+        raise HTTPException(status_code=422, detail="이메일을 입력해주세요.")
+    if not payload.password:
+        raise HTTPException(status_code=422, detail="비밀번호를 입력해주세요.")
+    if payload.monthly_income < 0 or payload.total_assets < 0:
+        raise HTTPException(status_code=422, detail="금액은 0 이상이어야 합니다.")
+    if len(payload.password) < 6:
+        raise HTTPException(status_code=422, detail="비밀번호는 6자 이상이어야 합니다.")
+    existing = get_user_by_email(payload.email)
+    if existing:
+        raise HTTPException(status_code=409, detail="이미 등록된 이메일입니다.")
+    try:
+        user = create_user(
+            name=payload.name,
+            email=payload.email,
+            password=payload.password,
+            monthly_income=payload.monthly_income,
+            total_assets=payload.total_assets,
+        )
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="이미 등록된 이메일입니다.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="회원가입에 실패했습니다.") from exc
+    token = create_session(user.id)
+    return AuthResponse(token=token, user=user)
+
+
+@app.post("/api/auth/login", response_model=AuthResponse)
+def login(payload: LoginRequest):
+    if not payload.email.strip():
+        raise HTTPException(status_code=422, detail="이메일을 입력해주세요.")
+    if not payload.password:
+        raise HTTPException(status_code=422, detail="비밀번호를 입력해주세요.")
+    user = verify_user(payload.email, payload.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="이메일 또는 비밀번호가 올바르지 않습니다.")
+    token = create_session(user.id)
+    return AuthResponse(token=token, user=user)
 
 @app.get("/api/user/{user_id}")
 def get_user_info(user_id: int):
