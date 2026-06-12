@@ -5,7 +5,8 @@ from models.domain import Transaction, User
 def generate_dummy_user() -> User:
     return User(
         id=1,
-        name="테스트사용자",
+        name="치킨집",
+        email="chicken@example.com",
         monthly_income=3000000,
         total_assets=10000000
     )
