@@ -13,8 +13,9 @@ from data.db import (
     insert_transactions,
     get_user_by_email,
     get_transaction_count,
+    update_user,
 )
-from models.domain import SignupRequest, LoginRequest, AuthResponse
+from models.domain import SignupRequest, LoginRequest, AuthResponse, UpdateUserRequest
 from services.ai_analytics import analyze_consumption_pattern, detect_anomalies, train_anomaly_model
 
 app = FastAPI(title="자공 API Backend")
@@ -98,6 +99,28 @@ def get_user_info(user_id: int):
     if not user:
         raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
     return user
+
+
+@app.put("/api/user/{user_id}")
+def update_user_info(user_id: int, payload: UpdateUserRequest):
+    user = get_user_by_id(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+    existing = get_user_by_email(payload.email)
+    if existing and existing["id"] != user_id:
+        raise HTTPException(status_code=409, detail="이미 등록된 이메일입니다.")
+    if payload.monthly_income < 0 or payload.total_assets < 0:
+        raise HTTPException(status_code=422, detail="금액은 0 이상이어야 합니다.")
+    try:
+        return update_user(
+            user_id=user_id,
+            name=payload.name,
+            email=payload.email,
+            monthly_income=payload.monthly_income,
+            total_assets=payload.total_assets,
+        )
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="이미 등록된 이메일입니다.") from exc
 
 @app.get("/api/transactions/{user_id}")
 def get_transactions(user_id: int):
