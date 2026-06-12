@@ -14,8 +14,15 @@ from data.db import (
     get_user_by_email,
     get_transaction_count,
     update_user,
+    get_financial_products,
+    add_financial_product,
+    delete_financial_product,
 )
-from models.domain import SignupRequest, LoginRequest, AuthResponse, UpdateUserRequest
+from models.domain import (
+    SignupRequest, LoginRequest, AuthResponse, UpdateUserRequest,
+    FinancialProductRequest,
+)
+from services.fss_api import get_saving_products, get_deposit_products, warm_cache
 from services.ai_analytics import analyze_consumption_pattern, detect_anomalies, train_anomaly_model
 
 app = FastAPI(title="자공 API Backend")
@@ -33,6 +40,7 @@ if seed_user is None:
 if get_transaction_count(seed_user.id) == 0:
     insert_transactions(generate_dummy_transactions(seed_user.id, days=180))
 train_anomaly_model(get_transactions_for_user(seed_user.id))
+warm_cache()
 
 app.add_middleware(
     CORSMiddleware,
@@ -144,3 +152,42 @@ def get_user_anomalies(user_id: int):
         raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
     user_tx = get_transactions_for_user(user_id)
     return detect_anomalies(user_tx, user_id)
+
+
+# ── 금융상품 (금감원 API) ──────────────────────────────────────────
+@app.get("/api/fss/saving-products")
+def fss_saving_products():
+    return get_saving_products()
+
+
+@app.get("/api/fss/deposit-products")
+def fss_deposit_products():
+    return get_deposit_products()
+
+
+# ── 사용자 금융상품 등록/조회/삭제 ────────────────────────────────
+@app.get("/api/user/{user_id}/financial-products")
+def list_user_financial_products(user_id: int):
+    return get_financial_products(user_id)
+
+
+@app.post("/api/user/{user_id}/financial-products", status_code=201)
+def create_user_financial_product(user_id: int, body: FinancialProductRequest):
+    product_id = add_financial_product(
+        user_id=user_id,
+        product_type=body.product_type,
+        fin_prdt_nm=body.fin_prdt_nm,
+        kor_co_nm=body.kor_co_nm,
+        monthly_amount=body.monthly_amount,
+        intr_rate=body.intr_rate,
+        save_trm=body.save_trm,
+        start_date=body.start_date,
+    )
+    return {"id": product_id}
+
+
+@app.delete("/api/user/{user_id}/financial-products/{product_id}")
+def remove_user_financial_product(user_id: int, product_id: int):
+    if not delete_financial_product(product_id, user_id):
+        raise HTTPException(status_code=404, detail="상품을 찾을 수 없습니다.")
+    return {"ok": True}
