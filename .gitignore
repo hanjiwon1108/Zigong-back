@@ -21,6 +21,14 @@ env/
 coverage.xml
 htmlcov/
 
+# Local data artifacts
+data/app.db
+data/*.db
+data/anomaly_model.json
+data/anomaly_model.joblib
+data/anomaly_cache_*.json
+document/
+
 # Build and packaging artifacts
 build/
 dist/
